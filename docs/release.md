@@ -32,4 +32,31 @@ Para testar os pacotes dos três sistemas, rode o workflow à mão: `gh workflow
 
 ## AUR
 
-O pacote `ordo-db` ([packaging/aur/PKGBUILD](../packaging/aur/PKGBUILD)) compila do código da tag. A cada release, atualize `pkgver` e `sha256sums` (`updpkgsums`), gere o `.SRCINFO` com `makepkg --printsrcinfo > .SRCINFO` e faça o push dos dois arquivos no repositório `ssh://aur@aur.archlinux.org/ordo-db.git`.
+O pacote `ordo-db` ([packaging/aur/PKGBUILD](../packaging/aur/PKGBUILD)) compila do código da tag. O `LICENSE` vai ao lado do PKGBUILD, porque as tags até a v0.4.0 não o trazem.
+
+O job `aur` do workflow Release publica sozinho, depois que as três plataformas compilam: troca o `pkgver` pela versão da tag, recalcula os `sha256sums`, gera o `.SRCINFO` e faz o push de `PKGBUILD`, `.SRCINFO` e `LICENSE` em `ssh://aur@aur.archlinux.org/ordo-db.git`. O `PKGBUILD` do repositório não precisa mudar a cada versão. Ele precisa de uma chave SSH cadastrada na sua conta do AUR:
+
+```bash
+ssh-keygen -t ed25519 -N "" -C "ordo-db aur" -f ~/.ssh/aur_ordo
+```
+
+1. Cole o conteúdo de `~/.ssh/aur_ordo.pub` em **My Account → SSH Public Key** no [AUR](https://aur.archlinux.org).
+2. Crie o secret `AUR_SSH_PRIVATE_KEY` com o conteúdo de `~/.ssh/aur_ordo`.
+
+Sem o secret, só o job `aur` falha; o release no GitHub sai igual. Para publicar à mão (um `pkgrel` novo, por exemplo, ou se o job falhar), atualize `pkgver` e `sha256sums` (`updpkgsums`) e:
+
+```bash
+git clone ssh://aur@aur.archlinux.org/ordo-db.git ../ordo-db-aur
+cp -L packaging/aur/PKGBUILD packaging/aur/LICENSE ../ordo-db-aur/
+cd ../ordo-db-aur
+makepkg --printsrcinfo > .SRCINFO
+git add PKGBUILD .SRCINFO LICENSE
+git commit -m "ordo-db <versão>"
+git push
+```
+
+Fora do Arch, troque o `makepkg` por um contêiner (o `makepkg` não roda como root):
+
+```bash
+docker run --rm -u "$(id -u)" -e HOME=/tmp -v "$PWD":/pkg -w /pkg archlinux makepkg --printsrcinfo > .SRCINFO
+```
