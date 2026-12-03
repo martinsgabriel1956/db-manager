@@ -1,6 +1,6 @@
 # Publicar uma versão
 
-Uma tag `v*` dispara o workflow [Release](../.github/workflows/release.yml), que gera o `.deb`, o `.rpm` e o AppImage (Linux), o instalador `.exe` (Windows) e o `.dmg` (macOS, universal) e publica no GitHub Releases. Windows e macOS saem sem assinatura de código. A versão da tag precisa bater com a de `package.json` e `src-tauri/tauri.conf.json`; senão o workflow falha antes de compilar.
+Uma tag `v*` dispara o workflow [Release](../.github/workflows/release.yml), que gera o `.deb`, o `.rpm`, o AppImage e o pacote do Arch (`.pkg.tar.zst`, compilado do [PKGBUILD do AUR](../packaging/aur/PKGBUILD) num contêiner) no Linux, o instalador `.exe` (Windows) e o `.dmg` (macOS, universal) e publica no GitHub Releases. Windows e macOS saem sem assinatura de código. A versão da tag precisa bater com a de `package.json` e `src-tauri/tauri.conf.json`; senão o workflow falha antes de compilar.
 
 ```bash
 # depois de subir a versão nos dois arquivos e fazer o merge na main

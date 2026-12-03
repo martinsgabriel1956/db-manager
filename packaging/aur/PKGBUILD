@@ -11,6 +11,9 @@ url="https://github.com/martinsgabriel1956/db-manager"
 license=('MIT')
 depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'librsvg' 'dbus')
 makedepends=('rust' 'nodejs' 'pnpm')
+# makepkg's LTO turns ring's C objects into GCC bitcode the Rust linker cannot read (undefined ring_core_* symbols);
+# no -debug split package, the release attaches one .pkg.tar.zst
+options=('!lto' '!debug')
 optdepends=(
   'openssh: túnel SSH'
   'postgresql: backup e restauração do PostgreSQL (pg_dump, pg_restore, psql)'

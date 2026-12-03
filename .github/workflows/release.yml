@@ -125,7 +125,7 @@ jobs:
 
   # checksums of what people download by hand; the .sig files cover the updater
   checksums:
-    needs: build
+    needs: [build, arch]
     # with one platform failed, the others still get their checksums
     if: ${{ github.event_name == 'push' && !cancelled() }}
     runs-on: ubuntu-24.04
@@ -135,11 +135,39 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir pkgs \
-            --pattern '*.deb' --pattern '*.rpm' --pattern '*.AppImage' --pattern '*.exe' --pattern '*.dmg'
+            --pattern '*.deb' --pattern '*.rpm' --pattern '*.AppImage' --pattern '*.exe' --pattern '*.dmg' --pattern '*.pkg.tar.zst'
           cd pkgs
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
           gh release upload "$GITHUB_REF_NAME" SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+
+  # Arch package from the same PKGBUILD as the AUR, attached to the release for `pacman -U`
+  arch:
+    needs: build
+    # a failed platform still leaves the release for this package
+    if: ${{ github.event_name == 'push' && !cancelled() }}
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v7
+
+      # makepkg refuses root: deps go in as root, the build runs as an unprivileged user
+      - name: Build ordo-db
+        working-directory: packaging/aur
+        run: |
+          sed -i -e "s/^pkgver=.*/pkgver=${GITHUB_REF_NAME#v}/" -e "s/^pkgrel=.*/pkgrel=1/" PKGBUILD
+          source PKGBUILD
+          pacman -Syu --noconfirm --needed github-cli "${depends[@]}" "${makedepends[@]}"
+          useradd -m builder
+          chown -R builder .
+          # the sums in git are the previous tag's; the tarball comes from this repo's own tag
+          sudo -u builder makepkg --noconfirm --skipchecksums
+
+      - name: Attach to the release
+        working-directory: packaging/aur
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" ordo-db-*.pkg.tar.zst --clobber --repo "$GITHUB_REPOSITORY"
 
   # ordo-db on the AUR builds from the tag's source: publish only once every platform built
   aur:
