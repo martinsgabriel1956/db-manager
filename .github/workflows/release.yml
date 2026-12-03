@@ -2,6 +2,7 @@ name: Release
 
 # a version tag builds the bundles for Linux, Windows and macOS and publishes them on GitHub Releases:
 #   bump package.json + src-tauri/tauri.conf.json, then `git tag v0.2.0 && git push --tags`
+# then the aur job pushes ordo-db to the AUR (secret AUR_SSH_PRIVATE_KEY, docs/release.md)
 # a manual run only builds: the bundles stay as artifacts of the run, with no release,
 # tag, signature or latest.json (`gh workflow run Release --ref <branch>`)
 on:
@@ -139,3 +140,26 @@ jobs:
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
           gh release upload "$GITHUB_REF_NAME" SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+
+  # ordo-db on the AUR builds from the tag's source: publish only once every platform built
+  aur:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: PKGBUILD for this tag
+        run: sed -i -e "s/^pkgver=.*/pkgver=${GITHUB_REF_NAME#v}/" -e "s/^pkgrel=.*/pkgrel=1/" packaging/aur/PKGBUILD
+
+      # recomputes sha256sums, writes .SRCINFO and pushes PKGBUILD, .SRCINFO and LICENSE
+      - uses: KSXGitHub/github-actions-deploy-aur@v4.2.0
+        with:
+          pkgname: ordo-db
+          pkgbuild: packaging/aur/PKGBUILD
+          assets: LICENSE
+          updpkgsums: true
+          commit_username: Gabriel Martins
+          commit_email: martinsgabriel1956@gmail.com
+          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          commit_message: ordo-db ${{ github.ref_name }}
