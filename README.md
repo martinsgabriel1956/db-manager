@@ -39,12 +39,17 @@ sudo dnf install ./Ordo-*.rpm
 ```
 
 ```bash
+# Arch e derivados
+sudo pacman -U ./ordo-db-*-x86_64.pkg.tar.zst
+```
+
+```bash
 # Outras distribuições Linux
 chmod +x Ordo_*_amd64.AppImage
 ./Ordo_*_amd64.AppImage
 ```
 
-No Windows, use o instalador `.exe`; no macOS, o `.dmg` (universal). Eles não têm assinatura de código: o SmartScreen avisa no Windows, e no macOS é preciso abrir pela primeira vez com o botão direito → Abrir. No Arch, o pacote `ordo-db` do AUR ainda não foi publicado.
+No Windows, use o instalador `.exe`; no macOS, o `.dmg` (universal). Eles não têm assinatura de código: o SmartScreen avisa no Windows, e no macOS é preciso abrir pela primeira vez com o botão direito → Abrir.
 
 Para conferir o que baixou, use o `SHA256SUMS` do release:
 
@@ -71,7 +76,7 @@ Fechar a janela deixa o Ordo na bandeja, com conexões e abas intactas. Para sai
 
 ## Atualizações
 
-O app procura uma versão nova ao abrir e em **Procurar atualizações**, na bandeja, e só instala depois de você confirmar. O `.deb` e o `.rpm` pedem a senha de administrador. Quem instala pelo AUR atualiza pelo gerenciador de pacotes; o app só avisa e aponta para a página do release.
+O app procura uma versão nova ao abrir e em **Procurar atualizações**, na bandeja, e só instala depois de você confirmar. O `.deb` e o `.rpm` pedem a senha de administrador. No Arch, o app só avisa e aponta para a página do release: baixe o `.pkg.tar.zst` novo e rode o `pacman -U` de novo.
 
 ## Onde ficam os dados
 
