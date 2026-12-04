@@ -2,7 +2,9 @@
 //! has no click events: everything goes through the menu. Closing the window only
 //! hides it (see lib.rs): "Abrir Ordo" brings it back, "Sair" ends the app. The
 //! first line says how many sessions are open, so a hidden window never hides one.
-//! "Procurar atualizações" shows the window, where the update dialog answers.
+//! "Procurar atualizações" shows the window, where the update dialog answers. The app's
+//! main actions (new connection, Ir para…, history) show the window and send it
+//! "tray-action" with the action's id, which App.tsx carries out.
 
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -14,6 +16,10 @@ use crate::AppState;
 const TRAY_ICON: &[u8] = include_bytes!("../icons/tray.png");
 const STATUS_ID: &str = "status";
 const OPEN_ID: &str = "open";
+/// ids sent as the "tray-action" payload: App.tsx matches them
+const NEW_CONNECTION_ID: &str = "new-connection";
+const PALETTE_ID: &str = "palette";
+const HISTORY_ID: &str = "history";
 const UPDATE_ID: &str = "update";
 const QUIT_ID: &str = "quit";
 
@@ -24,9 +30,27 @@ pub fn setup(app: &App) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, STATUS_ID, status_text(0), false, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let open = MenuItem::with_id(app, OPEN_ID, "Abrir Ordo", true, None::<&str>)?;
+    let new_connection =
+        MenuItem::with_id(app, NEW_CONNECTION_ID, "Nova conexão", true, None::<&str>)?;
+    let palette = MenuItem::with_id(app, PALETTE_ID, "Ir para…", true, None::<&str>)?;
+    let history = MenuItem::with_id(app, HISTORY_ID, "Histórico", true, None::<&str>)?;
+    let actions_end = PredefinedMenuItem::separator(app)?;
     let update = MenuItem::with_id(app, UPDATE_ID, "Procurar atualizações", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, QUIT_ID, "Sair", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&status, &separator, &open, &update, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &status,
+            &separator,
+            &open,
+            &new_connection,
+            &palette,
+            &history,
+            &actions_end,
+            &update,
+            &quit,
+        ],
+    )?;
     app.manage(TrayStatus(status));
 
     // On Linux the id names the icon file ($XDG_RUNTIME_DIR/tray-icon/tray-icon-<id>-0.png) and the
@@ -38,6 +62,11 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
             OPEN_ID => show_main_window(app),
+            id @ (NEW_CONNECTION_ID | PALETTE_ID | HISTORY_ID) => {
+                show_main_window(app);
+                // best effort, like the update check
+                let _ = app.emit("tray-action", id);
+            }
             UPDATE_ID => {
                 show_main_window(app);
                 // best effort: a window that cannot hear it just shows no dialog

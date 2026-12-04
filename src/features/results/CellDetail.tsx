@@ -38,25 +38,18 @@ export function wantsPanel(column: ResultColumn, cell: Cell): boolean {
 }
 
 /**
- * The value panel's state. It opens by itself on a value the grid cannot show whole; once
- * closed it stays closed for the rest of the visit, until Space or Valor opens it again.
+ * The value panel's state. It opens by itself on a value the grid cannot show whole; closing
+ * it lasts until the next such value is selected (Space or Valor open it on any cell).
  */
 export function useCellDetail() {
   const [open, setOpen] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
   return {
     open,
-    toggle: () => {
-      setOpen(!open);
-      setDismissed(open);
-    },
-    close: () => {
-      setOpen(false);
-      setDismissed(true);
-    },
+    toggle: () => setOpen(!open),
+    close: () => setOpen(false),
     /** call on each selection: opens the panel for JSON and long text */
     reveal: (column: ResultColumn | undefined, cell: Cell | undefined) => {
-      if (!dismissed && column && cell && wantsPanel(column, cell)) {
+      if (column && cell && wantsPanel(column, cell)) {
         setOpen(true);
       }
     }
@@ -74,28 +67,33 @@ type DetailSplitProps = {
 export function DetailSplit({ children, detail, className }: DetailSplitProps) {
   const detailPanel = usePanelRef();
   return (
-    <Group orientation="horizontal" className={cn("min-h-0 flex-1", className)}>
-      <Panel id="grid" minSize={200} className="min-w-0">
-        {children}
-      </Panel>
-      {detail && (
-        <>
-          {/* a 25px grab area around the 1px line; a double click widens or narrows, without dragging */}
-          <Separator
-            aria-label="Largura do painel do valor"
-            title="Arraste, use as setas ou dê duplo clique para alternar a largura"
-            onDoubleClick={() => {
-              const panel = detailPanel.current;
-              panel?.resize(panel.getSize().asPercentage > 45 ? "32" : "60");
-            }}
-            className="relative w-px bg-border outline-none after:absolute after:inset-y-0 after:-inset-x-3 hover:bg-primary/40 focus-visible:bg-ring focus-visible:shadow-[0_0_0_1px_var(--ring)] data-[separator=active]:bg-primary/40"
-          />
-          <Panel id="detail" defaultSize="32" minSize={240} maxSize="75" panelRef={detailPanel}>
-            {detail}
-          </Panel>
-        </>
-      )}
-    </Group>
+    // the group sits out of flow: thousands of rows must not make the view around it as tall as
+    // they are (it scrolled instead of the grid, the status bar out of sight); the box keeps
+    // only its floor, and the grid scrolls inside it
+    <div className={cn("relative min-h-0 flex-1", className)}>
+      <Group orientation="horizontal" className="absolute inset-0">
+        <Panel id="grid" minSize={200} className="min-w-0">
+          {children}
+        </Panel>
+        {detail && (
+          <>
+            {/* a 25px grab area around the 1px line; a double click widens or narrows, without dragging */}
+            <Separator
+              aria-label="Largura do painel do valor"
+              title="Arraste, use as setas ou dê duplo clique para alternar a largura"
+              onDoubleClick={() => {
+                const panel = detailPanel.current;
+                panel?.resize(panel.getSize().asPercentage > 45 ? "32" : "60");
+              }}
+              className="relative w-px bg-border outline-none after:absolute after:inset-y-0 after:-inset-x-3 hover:bg-primary/40 focus-visible:bg-ring focus-visible:shadow-[0_0_0_1px_var(--ring)] data-[separator=active]:bg-primary/40"
+            />
+            <Panel id="detail" defaultSize="32" minSize={240} maxSize="75" panelRef={detailPanel}>
+              {detail}
+            </Panel>
+          </>
+        )}
+      </Group>
+    </div>
   );
 }
 

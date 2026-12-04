@@ -20,7 +20,13 @@ import {
   DetailToggle,
   useCellDetail
 } from "@/features/results/CellDetail";
-import { ResultGrid, type CellLink, type SelectedCell } from "@/features/results/ResultGrid";
+import { ContextMenuItem, ContextMenuSeparator } from "@/components/ui/context-menu";
+import {
+  pickedRows,
+  ResultGrid,
+  type CellLink,
+  type SelectedCell
+} from "@/features/results/ResultGrid";
 import { BrowseToolbar } from "@/features/table/BrowseToolbar";
 import {
   keyOfColumn,
@@ -159,6 +165,8 @@ function TableData({
 }: TableDataProps) {
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState<SelectedCell | null>(null);
+  /** rows picked together in the grid; empty when only the selected cell's row is */
+  const [selectedRows, setSelectedRows] = useState<number[]>([]);
   // opens by itself on JSON and long text, otherwise on demand (Space or Valor)
   const detail = useCellDetail();
   const detailOpen = detail.open;
@@ -231,6 +239,27 @@ function TableData({
   }, [connectionId, schema, table, edit.count, setPending]);
 
   const selectedCell = selected && edit.rows[selected.row]?.[selected.column];
+  // what Excluir, Restaurar and Copiar act on: every picked row, or the selected cell's
+  const picked = pickedRows(selected, selectedRows).filter(row => row < edit.rows.length);
+  const restoring = picked.length > 0 && picked.every(row => edit.isDeleted(row));
+  const rowAction = restoring
+    ? picked.length > 1
+      ? `Restaurar ${picked.length} linhas`
+      : "Restaurar linha"
+    : picked.length > 1
+      ? `Excluir ${picked.length} linhas`
+      : "Excluir linha";
+
+  /** Marks the picked rows for deletion (new ones are dropped), or restores them all. */
+  function toggleRows() {
+    for (const row of restoring ? picked : picked.filter(row => !edit.isDeleted(row))) {
+      edit.toggleRow(row);
+    }
+    // a dropped new row moves the ones after it: the picked indexes no longer hold
+    if (picked.some(edit.isNewRow)) {
+      setSelectedRows([]);
+    }
+  }
   const selectedEditable = selected !== null && edit.editing.canEdit(selected.row, selected.column);
   const pending = edit.count === 1 ? "1 alteração pendente" : `${edit.count} alterações pendentes`;
   const lockedId = useId();
@@ -330,12 +359,14 @@ function TableData({
     update();
     setPage(0);
     setSelected(keep);
+    setSelectedRows([]);
     edit.clearNotice();
   }
 
   function goToPage(next: number) {
     setPage(next);
     setSelected(null);
+    setSelectedRows([]);
     edit.clearNotice();
   }
 
@@ -444,6 +475,19 @@ function TableData({
               }
               sortLockedBy={dirty ? lockedId : undefined}
               selected={selected}
+              selectedRows={selectedRows}
+              onSelectRows={setSelectedRows}
+              rowMenu={
+                !readOnly &&
+                edit.canEdit && (
+                  <>
+                    <ContextMenuSeparator />
+                    <ContextMenuItem disabled={picked.length === 0} onSelect={toggleRows}>
+                      {restoring ? <Undo2 aria-hidden /> : <Trash2 aria-hidden />} {rowAction}
+                    </ContextMenuItem>
+                  </>
+                )
+              }
               onSelect={next => {
                 setSelected(next);
                 if (next) {
@@ -562,7 +606,7 @@ function TableData({
               columns={batch.columns}
               rows={batch.rows}
               // a row added in the grid is not stored yet: nothing to copy
-              selectedRow={selected && selected.row < batch.rows.length ? selected.row : null}
+              selectedRows={picked.filter(row => row < batch.rows.length)}
               labelClassName="hidden @min-[50rem]:inline"
               insert={rows =>
                 connected(connectionId, () =>
@@ -605,26 +649,13 @@ function TableData({
                   <Button
                     size="sm"
                     variant="outline"
-                    aria-label={
-                      selected && edit.isDeleted(selected.row) ? "Restaurar linha" : "Excluir linha"
-                    }
-                    title={
-                      selected && edit.isDeleted(selected.row) ? "Restaurar linha" : "Excluir linha"
-                    }
-                    disabled={selected === null}
-                    onClick={() => selected && edit.toggleRow(selected.row)}
+                    aria-label={rowAction}
+                    title={rowAction}
+                    disabled={picked.length === 0}
+                    onClick={toggleRows}
                   >
-                    {selected && edit.isDeleted(selected.row) ? (
-                      <>
-                        <Undo2 />
-                        <span className={rowLabelClass}>Restaurar linha</span>
-                      </>
-                    ) : (
-                      <>
-                        <Trash2 />
-                        <span className={rowLabelClass}>Excluir linha</span>
-                      </>
-                    )}
+                    {restoring ? <Undo2 /> : <Trash2 />}
+                    <span className={rowLabelClass}>{rowAction}</span>
                   </Button>
                 </>
               ) : (

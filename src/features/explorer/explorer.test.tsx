@@ -168,7 +168,7 @@ test("filters add up as ANDed chips, each one removable, and reset the page", as
   await waitFor(() => expect(lastBrowse(calls).filters).toEqual([]));
 });
 
-test("a JSON cell opens its value formatted, big numbers intact; closed, Space brings it back", async () => {
+test("a JSON cell opens its value formatted, big numbers intact; closed, a JSON cell or Space brings it back", async () => {
   fakeBackend([prodPostgres]);
   const user = await openUsers();
 
@@ -185,8 +185,10 @@ test("a JSON cell opens its value formatted, big numbers intact; closed, Space b
   await user.click(within(panel).getByRole("button", { name: "Fechar" }));
   expect(screen.queryByRole("complementary", { name: "Valor da célula" })).not.toBeInTheDocument();
 
-  // closed by the user, it stays closed on the next JSON cell until asked for
+  // selecting a JSON cell again brings it back; closed once more, Space does too
   await user.click(screen.getAllByText("NULL")[0]);
+  expect(screen.getByRole("complementary", { name: "Valor da célula" })).toHaveTextContent("NULL");
+  await user.click(screen.getByRole("button", { name: "Fechar" }));
   expect(screen.queryByRole("complementary", { name: "Valor da célula" })).not.toBeInTheDocument();
   await user.keyboard(" ");
   expect(screen.getByRole("complementary", { name: "Valor da célula" })).toHaveTextContent("NULL");

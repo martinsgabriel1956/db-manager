@@ -15,8 +15,8 @@ type CopyRowsMenuProps = {
   columns: ResultColumn[];
   /** the stored rows, as loaded: pending edits are not copied */
   rows: Cell[][];
-  /** index into `rows`; null when nothing (or an unsaved row) is selected */
-  selectedRow: number | null;
+  /** indexes into `rows` of the rows picked in the grid; unsaved rows are left out */
+  selectedRows: number[];
   /** tables only: a result of an arbitrary query has no table to insert into */
   insert?: (rows: Cell[][]) => Promise<string>;
   /** when the word shows; the icon and the name (read aloud and on hover) always do */
@@ -35,18 +35,19 @@ function rowCount(count: number, participle: string) {
   return `${count.toLocaleString("pt-BR")} linha${plural} ${participle}${plural}`;
 }
 
-/** Copies the selected row, or every loaded row, as JSON or INSERT. */
+/** Copies the selected rows, or every loaded row, as JSON or INSERT. */
 export function CopyRowsMenu({
   columns,
   rows,
-  selectedRow,
+  selectedRows,
   insert,
   labelClassName = "inline"
 }: CopyRowsMenuProps) {
   const [copied, setState] = useState<CopyState>({ status: "idle" });
   const state: CopyState =
     copied.status !== "idle" && copied.of !== rows ? { status: "idle" } : copied;
-  const selected = selectedRow !== null && rows[selectedRow] ? [rows[selectedRow]] : null;
+  const picked = selectedRows.flatMap(index => (rows[index] ? [rows[index]] : []));
+  const selected = picked.length > 0 ? picked : null;
 
   async function copy(picked: Cell[][], format: "JSON" | "INSERT") {
     try {
@@ -97,7 +98,9 @@ export function CopyRowsMenu({
               disabled={!selected}
               onSelect={() => selected && copy(selected, format)}
             >
-              Linha selecionada como {format}
+              {selected && selected.length > 1
+                ? `${rowCount(selected.length, "selecionada")} como ${format}`
+                : `Linha selecionada como ${format}`}
             </DropdownMenuItem>
           ))}
           {formats.map(format => (

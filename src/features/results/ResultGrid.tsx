@@ -1,13 +1,31 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
-import { ArrowDown, ArrowUp, ArrowUpRight } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpRight, Eye } from "lucide-react";
 import type { Cell, ResultColumn, Sort } from "@/bindings";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger
+} from "@/components/ui/context-menu";
 import { isJsonColumn } from "@/features/results/CellDetail";
 import { formatCell, gridText, isNumeric } from "@/features/results/format";
 import { jsonProblem } from "@/features/results/jsonCheck";
+import { RowDialog } from "@/features/results/RowDialog";
 import { cn } from "@/lib/utils";
 
 export type SelectedCell = { row: number; column: number };
+
+/** The rows an action applies to: the ones picked together, else the selected cell's. */
+export function pickedRows(selected: SelectedCell | null, rows: number[]): number[] {
+  return rows.length > 0 ? rows : selected ? [selected.row] : [];
+}
+
+/** Every row from one to the other, both included, in order. */
+function rowRange(from: number, to: number): number[] {
+  const first = Math.min(from, to);
+  return Array.from({ length: Math.abs(to - from) + 1 }, (_, offset) => first + offset);
+}
 
 /** Inline editing hooks; without them the grid is read-only. */
 export type GridEditing = {
@@ -60,6 +78,12 @@ type ResultGridProps = {
   detailOpen?: boolean;
   onToggleDetail?: () => void;
   link?: CellLink;
+  /** rows picked together (Ctrl/Shift+click, Shift+↑↓, Ctrl+A); empty when only the cell's row is */
+  selectedRows?: number[];
+  /** present: several rows can be picked at once */
+  onSelectRows?: (rows: number[]) => void;
+  /** the view's own items in the right-click menu, after "Visualizar linha" */
+  rowMenu?: ReactNode;
 };
 
 const ROW_HEIGHT = 28;
@@ -171,9 +195,41 @@ export function ResultGrid({
   label = "Resultado",
   detailOpen = false,
   onToggleDetail,
-  link
+  link,
+  selectedRows = [],
+  onSelectRows,
+  rowMenu
 }: ResultGridProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const picked = pickedRows(selected, selectedRows);
+  const pickedSet = new Set(selectedRows);
+  /** where Shift+click and Shift+↑↓ extend from: the last row clicked or moved to alone */
+  const anchor = useRef<number | null>(null);
+  /** the row shown whole in the dialog ("Visualizar linha") */
+  const [viewing, setViewing] = useState<number | null>(null);
+
+  /** Selects a cell: alone, adding or removing its row (Ctrl), or every row up to it (Shift). */
+  function pick(cell: SelectedCell, mode: "only" | "toggle" | "range" = "only") {
+    onSelect(cell);
+    if (!onSelectRows) {
+      return;
+    }
+    if (mode === "range") {
+      anchor.current ??= selected?.row ?? cell.row;
+      onSelectRows(rowRange(anchor.current, cell.row));
+      return;
+    }
+    anchor.current = cell.row;
+    if (mode === "toggle") {
+      onSelectRows(
+        picked.includes(cell.row)
+          ? picked.filter(row => row !== cell.row)
+          : [...picked, cell.row].sort((a, b) => a - b)
+      );
+    } else if (selectedRows.length > 0) {
+      onSelectRows([]);
+    }
+  }
   // fitted once per column set: paging or loading more rows keeps the widths you dragged
   const signature = columns.map(column => `${column.name}:${column.typeName}`).join("\u0000");
   const [fitted, setFitted] = useState(() => ({
@@ -358,6 +414,15 @@ export function ResultGrid({
         toggleDetail();
       } else {
         onSelect(null);
+        onSelectRows?.([]);
+      }
+      return;
+    }
+    if (onSelectRows && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+      event.preventDefault();
+      onSelectRows(rowRange(0, rows.length - 1));
+      if (!selected) {
+        onSelect({ row: 0, column: 0 });
       }
       return;
     }
@@ -390,7 +455,9 @@ export function ResultGrid({
         : null;
     if (next) {
       event.preventDefault();
-      onSelect(next);
+      // Shift+↑↓ picks every row from where it started; any other move selects one cell again
+      const extend = event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown");
+      pick(next, extend ? "range" : "only");
       reveal(next);
     }
   }
@@ -453,272 +520,321 @@ export function ResultGrid({
       <p id={keysId} hidden>
         {keys.join("; ")}.
       </p>
-      <div
-        ref={scrollRef}
-        role="grid"
-        aria-label={label}
-        aria-describedby={keysId}
-        aria-keyshortcuts={[
-          editing ? "Enter F2" : null,
-          onToggleDetail ? "Space" : null,
-          link ? "Alt+Enter" : null,
-          "Alt+ArrowLeft Alt+ArrowRight"
-        ]
-          .filter(Boolean)
-          .join(" ")}
-        // -1: the total is unknown while more rows can still load
-        aria-rowcount={hasMore ? -1 : rows.length + 1}
-        aria-colcount={columns.length}
-        aria-activedescendant={selected && !editor ? cellId(selected) : undefined}
-        tabIndex={0}
-        onKeyDown={handleKeyDown}
-        className={cn(
-          "relative h-full overflow-auto font-mono text-xs outline-none select-none",
-          // with a cell selected, its blue outline is where focus is: one mark, not two
-          !selected && "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-        )}
-      >
-        <div
-          ref={headerRef}
-          role="row"
-          aria-rowindex={1}
-          className="sticky top-0 z-10 h-7 border-b border-foreground bg-muted"
-          style={{ width }}
-        >
-          {visibleColumns.map(({ index, start, size }) => {
-            const column = columns[index];
-            const sortedHere = sort?.column === column.name ? sort.direction : null;
-            const label = (
-              <>
-                <span className="truncate font-semibold">{column.name}</span>
-                <span className="truncate text-muted-foreground">{column.typeName}</span>
-                {sortedHere === "asc" && (
-                  <ArrowUp className="size-3 shrink-0 text-filter" aria-label="crescente" />
-                )}
-                {sortedHere === "desc" && (
-                  <ArrowDown className="size-3 shrink-0 text-filter" aria-label="decrescente" />
-                )}
-              </>
-            );
-            return (
-              // columns are fixed for a result and names may repeat (SELECT 1, 1)
-              <div
-                key={`${index}:${column.name}`}
-                role="columnheader"
-                aria-colindex={index + 1}
-                aria-sort={
-                  sortedHere === "asc"
-                    ? "ascending"
-                    : sortedHere === "desc"
-                      ? "descending"
-                      : onSortChange
-                        ? "none"
-                        : undefined
-                }
-                style={{ width: size, left: start }}
-                // sorting is filtration: magenta rule under the sorted column
-                className={cn(
-                  "absolute top-0 h-full border-r",
-                  sortedHere && "shadow-[inset_0_-2px_0_var(--filter)]"
-                )}
-              >
-                {onSortChange ? (
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    aria-keyshortcuts="Alt+O"
-                    className="flex h-full w-full items-center gap-1.5 px-2 text-left outline-none hover:bg-background focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                    // the cycle is otherwise invisible until tried
-                    title="Ordenar: crescente → decrescente → sem ordenação"
-                    onClick={() => onSortChange(column.name)}
-                  >
-                    {label}
-                  </button>
-                ) : sortLockedBy ? (
-                  // still reachable, so the reason is read where the sort was tried
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    aria-disabled
-                    aria-describedby={sortLockedBy}
-                    className="flex h-full w-full cursor-not-allowed items-center gap-1.5 px-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                  >
-                    {label}
-                  </button>
-                ) : (
-                  <div className="flex h-full items-center gap-1.5 px-2">{label}</div>
-                )}
-                {/* drag the rule to resize, double click to fit again; the keyboard has Alt+← → */}
-                <span
-                  aria-hidden
-                  title="Arraste para ajustar a largura; duplo clique reajusta ao conteúdo"
-                  // a 5px rule to see, a 24px area to hit (WCAG 2.5.8); double click fits the
-                  // column without a drag, Alt+←/→ steps it from the keyboard
-                  className="absolute inset-y-0 -right-[3px] z-10 w-[5px] cursor-col-resize touch-none after:absolute after:inset-y-0 after:-inset-x-[10px] hover:bg-foreground active:bg-foreground"
-                  onDoubleClick={() =>
-                    setWidth(
-                      index,
-                      fitColumnWidths(
-                        [column],
-                        rows.map(row => [row[index]])
-                      )[0]
-                    )
-                  }
-                  onPointerDown={event => {
-                    event.preventDefault();
-                    event.currentTarget.setPointerCapture(event.pointerId);
-                    resizeFrom.current = { column: index, x: event.clientX, width: size };
-                  }}
-                  onPointerMove={event => {
-                    const from = resizeFrom.current;
-                    if (from) {
-                      setWidth(from.column, from.width + event.clientX - from.x);
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <div
+            ref={scrollRef}
+            role="grid"
+            aria-label={label}
+            aria-describedby={keysId}
+            aria-keyshortcuts={[
+              editing ? "Enter F2" : null,
+              onToggleDetail ? "Space" : null,
+              link ? "Alt+Enter" : null,
+              "Alt+ArrowLeft Alt+ArrowRight"
+            ]
+              .filter(Boolean)
+              .join(" ")}
+            // -1: the total is unknown while more rows can still load
+            aria-rowcount={hasMore ? -1 : rows.length + 1}
+            aria-colcount={columns.length}
+            aria-activedescendant={selected && !editor ? cellId(selected) : undefined}
+            tabIndex={0}
+            onKeyDown={handleKeyDown}
+            className={cn(
+              "relative h-full overflow-auto font-mono text-xs outline-none select-none",
+              // with a cell selected, its blue outline is where focus is: one mark, not two
+              !selected && "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            )}
+          >
+            <div
+              ref={headerRef}
+              role="row"
+              aria-rowindex={1}
+              className="sticky top-0 z-10 h-7 border-b border-foreground bg-muted"
+              style={{ width }}
+            >
+              {visibleColumns.map(({ index, start, size }) => {
+                const column = columns[index];
+                const sortedHere = sort?.column === column.name ? sort.direction : null;
+                const label = (
+                  <>
+                    <span className="truncate font-semibold">{column.name}</span>
+                    <span className="truncate text-muted-foreground">{column.typeName}</span>
+                    {sortedHere === "asc" && (
+                      <ArrowUp className="size-3 shrink-0 text-filter" aria-label="crescente" />
+                    )}
+                    {sortedHere === "desc" && (
+                      <ArrowDown className="size-3 shrink-0 text-filter" aria-label="decrescente" />
+                    )}
+                  </>
+                );
+                return (
+                  // columns are fixed for a result and names may repeat (SELECT 1, 1)
+                  <div
+                    key={`${index}:${column.name}`}
+                    role="columnheader"
+                    aria-colindex={index + 1}
+                    aria-sort={
+                      sortedHere === "asc"
+                        ? "ascending"
+                        : sortedHere === "desc"
+                          ? "descending"
+                          : onSortChange
+                            ? "none"
+                            : undefined
                     }
-                  }}
-                  // a drag ends however the pointer goes: released, cancelled or captured away
-                  onPointerUp={() => {
-                    resizeFrom.current = null;
-                  }}
-                  onPointerCancel={() => {
-                    resizeFrom.current = null;
-                  }}
-                  onLostPointerCapture={() => {
-                    resizeFrom.current = null;
-                  }}
-                />
-              </div>
-            );
-          })}
-        </div>
-
-        {rows.length === 0 ? (
-          <p className="p-3 font-sans text-sm text-muted-foreground">Nenhuma linha.</p>
-        ) : (
-          <div className="relative" style={{ height: virtualizer.getTotalSize(), width }}>
-            {items.map(item => {
-              const status = editing?.rowStatus(item.index) ?? null;
-              return (
-                // result rows are append-only and immutable: their position is their identity
-                <div
-                  key={item.key}
-                  role="row"
-                  aria-rowindex={item.index + 2}
-                  data-status={status ?? undefined}
-                  className={cn(
-                    "absolute top-0 left-0 border-b",
-                    // the hatch alone is under 3:1: a solid rule carries the "new" state
-                    status === "new" &&
-                      "hatch-band bg-success/10 shadow-[inset_0_-2px_0_var(--success)]",
-                    status === "deleted" &&
-                      "cross-hatch-band text-muted-foreground line-through decoration-foreground/70 decoration-[1.5px]"
-                  )}
-                  style={{ height: ROW_HEIGHT, width, transform: `translateY(${item.start}px)` }}
-                >
-                  {visibleColumns.map(({ index: columnIndex, start, size }) => {
-                    const cell = rows[item.index][columnIndex];
-                    const isSelected =
-                      selected?.row === item.index && selected.column === columnIndex;
-                    const isEditing = editor?.row === item.index && editor.column === columnIndex;
-                    const isEdited = editing?.isEdited(item.index, columnIndex) ?? false;
-                    const original = isEdited
-                      ? (editing?.originalFor?.(item.index, columnIndex) ?? null)
-                      : null;
-                    const isDeveloping = editing?.isDeveloping?.(item.index, columnIndex) ?? false;
-                    const linkLabel = link?.label(item.index, columnIndex) ?? null;
-                    return (
-                      <div
-                        key={`${columnIndex}:${columns[columnIndex]?.name}`}
-                        id={cellId({ row: item.index, column: columnIndex })}
-                        role="gridcell"
-                        aria-colindex={columnIndex + 1}
-                        aria-selected={isSelected}
-                        data-edited={isEdited || undefined}
-                        title={original ? `Antes: ${gridText(original)}` : undefined}
-                        onClick={() => onSelect({ row: item.index, column: columnIndex })}
-                        onDoubleClick={() => startEditing(item.index, columnIndex)}
-                        style={{ width: size, left: start }}
-                        className={cn(
-                          "absolute top-0 h-full cursor-default truncate border-r px-2 leading-7",
-                          linkLabel && "pr-7",
-                          isNumeric(cell) && "text-right",
-                          cell.t === "null" && "text-muted-foreground italic",
-                          cell.t === "unknown" && "text-muted-foreground",
-                          isEdited && "hatch-band shadow-[inset_0_-2px_0_var(--foreground)]",
-                          isDeveloping && "developed",
-                          isSelected && "bg-select/10 outline-2 -outline-offset-2 outline-select"
-                        )}
+                    style={{ width: size, left: start }}
+                    // sorting is filtration: magenta rule under the sorted column
+                    className={cn(
+                      "absolute top-0 h-full border-r",
+                      sortedHere && "shadow-[inset_0_-2px_0_var(--filter)]"
+                    )}
+                  >
+                    {onSortChange ? (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        aria-keyshortcuts="Alt+O"
+                        className="flex h-full w-full items-center gap-1.5 px-2 text-left outline-none hover:bg-background focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                        // the cycle is otherwise invisible until tried
+                        title="Ordenar: crescente → decrescente → sem ordenação"
+                        onClick={() => onSortChange(column.name)}
                       >
-                        {isEditing ? (
-                          <CellInput
-                            options={editing?.optionsFor?.(columnIndex) ?? []}
-                            aria-label={`Editar ${columns[columnIndex]?.name}`}
-                            value={editor.value}
-                            onChange={value => setEditor({ ...editor, value })}
-                            onBlur={commit}
-                            onKeyDown={event => {
-                              // handing focus back to the grid blurs the input, which commits
-                              if (event.key === "Enter") {
-                                event.preventDefault();
-                                scrollRef.current?.focus();
-                              } else if (isSetNull(event)) {
-                                event.preventDefault();
-                                setEditor({ ...editor, value: null });
-                              } else if (event.key === "Escape") {
-                                event.preventDefault();
-                                cancelEdit.current = true;
-                                scrollRef.current?.focus();
+                        {label}
+                      </button>
+                    ) : sortLockedBy ? (
+                      // still reachable, so the reason is read where the sort was tried
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        aria-disabled
+                        aria-describedby={sortLockedBy}
+                        className="flex h-full w-full cursor-not-allowed items-center gap-1.5 px-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                      >
+                        {label}
+                      </button>
+                    ) : (
+                      <div className="flex h-full items-center gap-1.5 px-2">{label}</div>
+                    )}
+                    {/* drag the rule to resize, double click to fit again; the keyboard has Alt+← → */}
+                    <span
+                      aria-hidden
+                      title="Arraste para ajustar a largura; duplo clique reajusta ao conteúdo"
+                      // a 5px rule to see, a 24px area to hit (WCAG 2.5.8); double click fits the
+                      // column without a drag, Alt+←/→ steps it from the keyboard
+                      className="absolute inset-y-0 -right-[3px] z-10 w-[5px] cursor-col-resize touch-none after:absolute after:inset-y-0 after:-inset-x-[10px] hover:bg-foreground active:bg-foreground"
+                      onDoubleClick={() =>
+                        setWidth(
+                          index,
+                          fitColumnWidths(
+                            [column],
+                            rows.map(row => [row[index]])
+                          )[0]
+                        )
+                      }
+                      onPointerDown={event => {
+                        event.preventDefault();
+                        event.currentTarget.setPointerCapture(event.pointerId);
+                        resizeFrom.current = { column: index, x: event.clientX, width: size };
+                      }}
+                      onPointerMove={event => {
+                        const from = resizeFrom.current;
+                        if (from) {
+                          setWidth(from.column, from.width + event.clientX - from.x);
+                        }
+                      }}
+                      // a drag ends however the pointer goes: released, cancelled or captured away
+                      onPointerUp={() => {
+                        resizeFrom.current = null;
+                      }}
+                      onPointerCancel={() => {
+                        resizeFrom.current = null;
+                      }}
+                      onLostPointerCapture={() => {
+                        resizeFrom.current = null;
+                      }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            {rows.length === 0 ? (
+              <p className="p-3 font-sans text-sm text-muted-foreground">Nenhuma linha.</p>
+            ) : (
+              <div className="relative" style={{ height: virtualizer.getTotalSize(), width }}>
+                {items.map(item => {
+                  const status = editing?.rowStatus(item.index) ?? null;
+                  return (
+                    // result rows are append-only and immutable: their position is their identity
+                    <div
+                      key={item.key}
+                      role="row"
+                      aria-rowindex={item.index + 2}
+                      data-status={status ?? undefined}
+                      aria-selected={onSelectRows ? pickedSet.has(item.index) : undefined}
+                      className={cn(
+                        "absolute top-0 left-0 border-b",
+                        pickedSet.has(item.index) && "bg-select/10",
+                        // the hatch alone is under 3:1: a solid rule carries the "new" state
+                        status === "new" &&
+                          "hatch-band bg-success/10 shadow-[inset_0_-2px_0_var(--success)]",
+                        status === "deleted" &&
+                          "cross-hatch-band text-muted-foreground line-through decoration-foreground/70 decoration-[1.5px]"
+                      )}
+                      style={{
+                        height: ROW_HEIGHT,
+                        width,
+                        transform: `translateY(${item.start}px)`
+                      }}
+                    >
+                      {visibleColumns.map(({ index: columnIndex, start, size }) => {
+                        const cell = rows[item.index][columnIndex];
+                        const isSelected =
+                          selected?.row === item.index && selected.column === columnIndex;
+                        const isEditing =
+                          editor?.row === item.index && editor.column === columnIndex;
+                        const isEdited = editing?.isEdited(item.index, columnIndex) ?? false;
+                        const original = isEdited
+                          ? (editing?.originalFor?.(item.index, columnIndex) ?? null)
+                          : null;
+                        const isDeveloping =
+                          editing?.isDeveloping?.(item.index, columnIndex) ?? false;
+                        const linkLabel = link?.label(item.index, columnIndex) ?? null;
+                        return (
+                          <div
+                            key={`${columnIndex}:${columns[columnIndex]?.name}`}
+                            id={cellId({ row: item.index, column: columnIndex })}
+                            role="gridcell"
+                            aria-colindex={columnIndex + 1}
+                            aria-selected={isSelected}
+                            data-edited={isEdited || undefined}
+                            title={original ? `Antes: ${gridText(original)}` : undefined}
+                            onClick={event =>
+                              pick(
+                                { row: item.index, column: columnIndex },
+                                event.shiftKey
+                                  ? "range"
+                                  : event.ctrlKey || event.metaKey
+                                    ? "toggle"
+                                    : "only"
+                              )
+                            }
+                            // a right click acts on the rows already picked, or on this one alone
+                            onContextMenu={() => {
+                              const cell = { row: item.index, column: columnIndex };
+                              if (picked.includes(item.index)) {
+                                onSelect(cell);
+                              } else {
+                                pick(cell);
                               }
                             }}
-                          />
-                        ) : (
-                          <>
-                            {gridText(cell)}
-                            {linkLabel && (
-                              // the grid keeps focus (active descendant): the mouse's copy of Alt+Enter
-                              <button
-                                type="button"
-                                tabIndex={-1}
-                                aria-label={linkLabel}
-                                title={`${linkLabel} (Alt+Enter)`}
-                                className="absolute inset-y-0 right-0 flex w-6 items-center justify-center bg-background/80 text-muted-foreground hover:text-select"
-                                onClick={event => {
-                                  event.stopPropagation();
-                                  onSelect({ row: item.index, column: columnIndex });
-                                  link?.follow(item.index, columnIndex);
+                            onDoubleClick={() => startEditing(item.index, columnIndex)}
+                            style={{ width: size, left: start }}
+                            className={cn(
+                              "absolute top-0 h-full cursor-default truncate border-r px-2 leading-7",
+                              linkLabel && "pr-7",
+                              isNumeric(cell) && "text-right",
+                              cell.t === "null" && "text-muted-foreground italic",
+                              cell.t === "unknown" && "text-muted-foreground",
+                              isEdited && "hatch-band shadow-[inset_0_-2px_0_var(--foreground)]",
+                              isDeveloping && "developed",
+                              isSelected &&
+                                "bg-select/10 outline-2 -outline-offset-2 outline-select"
+                            )}
+                          >
+                            {isEditing ? (
+                              <CellInput
+                                options={editing?.optionsFor?.(columnIndex) ?? []}
+                                aria-label={`Editar ${columns[columnIndex]?.name}`}
+                                value={editor.value}
+                                onChange={value => setEditor({ ...editor, value })}
+                                onBlur={commit}
+                                onKeyDown={event => {
+                                  // handing focus back to the grid blurs the input, which commits
+                                  if (event.key === "Enter") {
+                                    event.preventDefault();
+                                    scrollRef.current?.focus();
+                                  } else if (isSetNull(event)) {
+                                    event.preventDefault();
+                                    setEditor({ ...editor, value: null });
+                                  } else if (event.key === "Escape") {
+                                    event.preventDefault();
+                                    cancelEdit.current = true;
+                                    scrollRef.current?.focus();
+                                  }
                                 }}
-                              >
-                                <ArrowUpRight aria-hidden className="size-3.5" />
-                              </button>
+                              />
+                            ) : (
+                              <>
+                                {gridText(cell)}
+                                {linkLabel && (
+                                  // the grid keeps focus (active descendant): the mouse's copy of Alt+Enter
+                                  <button
+                                    type="button"
+                                    tabIndex={-1}
+                                    aria-label={linkLabel}
+                                    title={`${linkLabel} (Alt+Enter)`}
+                                    className="absolute inset-y-0 right-0 flex w-6 items-center justify-center bg-background/80 text-muted-foreground hover:text-select"
+                                    onClick={event => {
+                                      event.stopPropagation();
+                                      onSelect({ row: item.index, column: columnIndex });
+                                      link?.follow(item.index, columnIndex);
+                                    }}
+                                  >
+                                    <ArrowUpRight aria-hidden className="size-3.5" />
+                                  </button>
+                                )}
+                                {/* the row's state is read once, on its first cell in view */}
+                                {columnIndex === firstColumn && status === "new" && (
+                                  <span className="sr-only"> (linha nova, não salva)</span>
+                                )}
+                                {columnIndex === firstColumn && status === "deleted" && (
+                                  <span className="sr-only"> (linha marcada para exclusão)</span>
+                                )}
+                                {isEdited && (
+                                  <span className="sr-only">
+                                    {original
+                                      ? ` (alteração pendente, era ${gridText(original)})`
+                                      : " (alteração pendente)"}
+                                  </span>
+                                )}
+                              </>
                             )}
-                            {/* the row's state is read once, on its first cell in view */}
-                            {columnIndex === firstColumn && status === "new" && (
-                              <span className="sr-only"> (linha nova, não salva)</span>
-                            )}
-                            {columnIndex === firstColumn && status === "deleted" && (
-                              <span className="sr-only"> (linha marcada para exclusão)</span>
-                            )}
-                            {isEdited && (
-                              <span className="sr-only">
-                                {original
-                                  ? ` (alteração pendente, era ${gridText(original)})`
-                                  : " (alteração pendente)"}
-                              </span>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              );
-            })}
-          </div>
-        )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
-        {isLoadingMore && (
-          <p className="p-2 font-sans text-muted-foreground">Carregando mais linhas…</p>
-        )}
-      </div>
+            {isLoadingMore && (
+              <p className="p-2 font-sans text-muted-foreground">Carregando mais linhas…</p>
+            )}
+          </div>
+        </ContextMenuTrigger>
+        <ContextMenuContent>
+          <ContextMenuItem
+            disabled={!selected || !rows[selected.row]}
+            onSelect={() => selected && setViewing(selected.row)}
+          >
+            <Eye aria-hidden /> Visualizar linha
+          </ContextMenuItem>
+          {rowMenu}
+        </ContextMenuContent>
+      </ContextMenu>
+      <RowDialog
+        columns={columns}
+        row={viewing !== null && rows[viewing] ? { index: viewing, cells: rows[viewing] } : null}
+        onClose={() => setViewing(null)}
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          scrollRef.current?.focus();
+        }}
+      />
     </div>
   );
 }
