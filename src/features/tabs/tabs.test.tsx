@@ -386,3 +386,21 @@ test("discarding edits in several tables names how many hold them", async () => 
     "2 tabelas têm 3 alterações pendentes. Fechar as abas descarta todas"
   );
 });
+
+test("Ctrl+Shift+arrows move the focused tab along the strip, focus staying on it", async () => {
+  fakeBackend([prodPostgres]);
+  const user = userEvent.setup();
+  renderWithClient(<App />);
+  await user.click(await screen.findByRole("treeitem", { name: /^Postgres prod/ }));
+  await user.click(await screen.findByRole("treeitem", { name: "users" }));
+  await user.click(screen.getByRole("treeitem", { name: "active_users, view" }));
+
+  const activeUsers = "Postgres prod · active_users · produção · somente leitura";
+  screen.getByRole("tab", { name: activeUsers }).focus();
+  await user.keyboard("{Control>}{Shift>}{ArrowLeft}{/Shift}{/Control}");
+  expect(tabNames()[0]).toBe(activeUsers);
+  expect(screen.getByRole("tab", { name: activeUsers })).toHaveFocus();
+
+  await user.keyboard("{Control>}{Shift>}{ArrowRight}{/Shift}{/Control}");
+  expect(tabNames()[1]).toBe(activeUsers);
+});

@@ -156,3 +156,21 @@ test("closed tabs of a deleted connection cannot come back", () => {
 
   expect(state().closed.map(tab => tab.kind)).toEqual(["editor"]);
 });
+
+test("a moved tab takes its new place; past either end it stops there", () => {
+  state().openTable(users);
+  state().openTable({ ...users, table: "orders" });
+  state().openTable({ ...users, table: "items" });
+  const names = () => state().tabs.map(tab => (tab.kind === "table" ? tab.table : tab.kind));
+  const id = (table: string) =>
+    state().tabs.find(tab => tab.kind === "table" && tab.table === table)!.id;
+
+  state().moveTab(id("items"), 0);
+  expect(names()).toEqual(["items", "users", "orders"]);
+  state().moveTab(id("items"), 9);
+  expect(names()).toEqual(["users", "orders", "items"]);
+  state().moveTab(id("users"), -1);
+  expect(names()).toEqual(["users", "orders", "items"]);
+  state().moveTab("gone", 0);
+  expect(names()).toEqual(["users", "orders", "items"]);
+});

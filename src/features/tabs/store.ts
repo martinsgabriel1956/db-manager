@@ -58,6 +58,8 @@ type TabsState = {
   openSchemaDiff: (source: DiagramTarget) => void;
   openHistory: () => void;
   activate: (id: string) => void;
+  /** puts the tab at `index` among the open tabs: dragged along the strip, or Ctrl+Shift+←/→ */
+  moveTab: (id: string, index: number) => void;
   close: (id: string) => void;
   closeTabs: (ids: string[]) => void;
   /** closed tabs, most recent last, with their editor text (not persisted) */
@@ -246,6 +248,16 @@ export const useTabs = create<TabsState>()(
           return { tabs: [...state.tabs, { id: "history", kind: "history" }], activeId: "history" };
         }),
       activate: id => set({ activeId: id }),
+      moveTab: (id, index) =>
+        set(state => {
+          const from = state.tabs.findIndex(tab => tab.id === id);
+          if (from === -1) {
+            return state;
+          }
+          const tabs = state.tabs.filter(tab => tab.id !== id);
+          tabs.splice(Math.min(Math.max(index, 0), tabs.length), 0, state.tabs[from]);
+          return { tabs };
+        }),
       close: id => get().closeTabs([id]),
       closeTabs: ids =>
         set(state => {
