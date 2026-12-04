@@ -545,6 +545,16 @@ impl PostgresAdapter {
             .collect())
     }
 
+    /// `server_version_num`, e.g. 160004 for 16.4: the restore needs to know what the backup
+    /// tools' scripts may ask of the server.
+    pub async fn server_version(&self) -> Result<i32, AppError> {
+        Ok(
+            sqlx::query_scalar("SELECT current_setting('server_version_num')::int4")
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
     /// The planner's estimate (`reltuples`, updated by VACUUM/ANALYZE). None for views,
     /// partitioned parents and tables never analyzed (-1 from PG 14; older servers say 0).
     pub async fn estimate_rows(

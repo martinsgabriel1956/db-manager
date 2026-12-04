@@ -115,17 +115,24 @@ pub async fn restore(
     let (job, effect): (Job, &str) = match config.engine {
         Engine::Postgres => {
             let endpoint = endpoint(config, &connection, password.as_deref())?;
-            if backup::is_pg_archive(&source)? {
-                (
-                    backup::pg_restore(&endpoint, &source),
-                    "os objetos do backup são apagados e recriados (pg_restore --clean), numa transação",
-                )
+            let archive = backup::is_pg_archive(&source)?;
+            let effect = if archive {
+                "os objetos do backup são apagados e recriados (pg_restore --clean), numa transação"
             } else {
-                (
-                    backup::psql(&endpoint, &source),
-                    "o SQL do arquivo roda como está, numa transação",
-                )
-            }
+                "o SQL do arquivo roda como está, numa transação"
+            };
+            // the 17+ tools write a SET a server older than 17 refuses: there the SQL goes
+            // through psql without it, from the archive by way of pg_restore --file=-
+            let older = match connection.sql()? {
+                SqlConnection::Postgres(postgres) => postgres.server_version().await? < 170_000,
+                _ => false,
+            };
+            let job = match (older, archive) {
+                (true, _) => backup::restore_to_older_server(&endpoint, &source, archive),
+                (false, true) => backup::pg_restore(&endpoint, &source),
+                (false, false) => backup::psql(&endpoint, &source),
+            };
+            (job, effect)
         }
         Engine::Mysql => (
             backup::mysql(
@@ -410,6 +417,15 @@ mod integration_tests {
         );
         assert!(asked.statements[0].contains("pg_restore"));
         assert!(!asked.statements[0].contains("PGPASSWORD"));
+        // the module's server is older than 17: the archive's SQL goes through psql, without
+        // the SET transaction_timeout the 17+ tools write
+        assert!(
+            asked.statements[0].contains("--file=- ")
+                && asked.statements[0].contains("transaction_timeout")
+                && asked.statements[0].contains(" | PGSSLMODE=disable psql "),
+            "{}",
+            asked.statements[0]
+        );
         // nothing ran yet
         assert_eq!(names(&registry, &history, "it").await, ["ç", "novo"]);
 
@@ -426,6 +442,33 @@ mod integration_tests {
         .unwrap();
         assert!(matches!(restored, RestoreResponse::Restored { .. }));
         assert_eq!(names(&registry, &history, "it").await, ["a'b", "ç"]);
+
+        // an archive cut short fails in pg_restore, and psql is stopped before it commits
+        // the part it already read: nothing changes
+        exec(
+            &registry,
+            &history,
+            "it",
+            "INSERT INTO t VALUES (3, 'novo')",
+        )
+        .await;
+        let cut = dir.path().join("cut.dump");
+        let bytes = std::fs::read(&custom).unwrap();
+        std::fs::write(&cut, &bytes[..bytes.len() * 2 / 3]).unwrap();
+        let err = restore(
+            &registry,
+            &history,
+            &config,
+            Some("postgres".into()),
+            "r-cut",
+            &cut.to_string_lossy(),
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().starts_with("pg_restore: "), "{err}");
+        assert_eq!(names(&registry, &history, "it").await, ["a'b", "ç", "novo"]);
+        exec(&registry, &history, "it", "DELETE FROM t WHERE id = 3").await;
 
         // the plain SQL goes through psql, the same way
         exec(&registry, &history, "it", "DELETE FROM t").await;

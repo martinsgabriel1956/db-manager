@@ -3,13 +3,15 @@
 //! reaches them only through the child's environment (`PGPASSWORD`, `MYSQL_PWD`), never
 //! the arguments, which any user can read in `ps`.
 
+use std::future::Future;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
-use tokio::io::AsyncReadExt;
-use tokio::process::Command;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::task::JoinHandle;
 
 use crate::adapters::ssh::die_with_parent;
 use crate::domain::{AppError, BackupFormat, TlsConfig, TlsMode};
@@ -18,6 +20,11 @@ use crate::domain::{AppError, BackupFormat, TlsConfig, TlsMode};
 const POLL: Duration = Duration::from_millis(100);
 /// The end of stderr, where the tools say what failed, goes into the error.
 const STDERR_TAIL: usize = 4000;
+/// Written near the top of every script by `pg_dump` and `pg_restore` 17 and later; a server
+/// older than 17 refuses it ("unrecognized configuration parameter") and the restore stops.
+const TRANSACTION_TIMEOUT: &str = "SET transaction_timeout = 0;";
+/// The same removal, as a shell would do it: the first such line only.
+const SED_TRANSACTION_TIMEOUT: &str = "sed '0,/^SET transaction_timeout = 0;$/{//d}'";
 
 /// Where a tool connects: the database's address, or the SSH tunnel's local port.
 pub struct Endpoint<'a> {
@@ -38,8 +45,30 @@ pub struct Job {
     envs: Vec<(&'static str, String)>,
     /// the password: in the child's environment only, never shown
     secret: Option<(&'static str, String)>,
-    /// fed to stdin: `mysql` reads the dump there
-    stdin: Option<PathBuf>,
+    /// what the tool reads on stdin
+    stdin: Option<Input>,
+}
+
+#[derive(Debug)]
+enum Input {
+    /// the file as it is: `mysql db < dump.sql`
+    File(PathBuf),
+    /// a Postgres script for a server older than 17, without its `SET transaction_timeout`
+    OlderServer(Script),
+}
+
+#[derive(Debug)]
+enum Script {
+    /// a plain SQL dump
+    Plain(PathBuf),
+    /// `pg_restore --file=-`: the script an archive restores with, written out instead of run
+    Archive(Box<Job>),
+}
+
+/// A spawned tool and the task draining its stderr.
+struct Running {
+    child: Child,
+    stderr: JoinHandle<Vec<u8>>,
 }
 
 pub fn pg_dump(endpoint: &Endpoint, format: BackupFormat, file: &Path) -> Result<Job, AppError> {
@@ -80,6 +109,37 @@ pub fn pg_restore(endpoint: &Endpoint, file: &Path) -> Job {
 
 /// A plain SQL dump, run as it is in one transaction that stops at the first error.
 pub fn psql(endpoint: &Endpoint, file: &Path) -> Job {
+    let mut job = psql_in_one_transaction(endpoint);
+    job.args.push(format!("--file={}", file.display()));
+    job
+}
+
+/// For a server older than 17: the backup's SQL runs through `psql` (one transaction, stops
+/// at the first error) without the `SET transaction_timeout` the 17+ tools write and such a
+/// server refuses. An archive becomes SQL with `pg_restore --file=-` on the way, the same
+/// script `pg_restore` would run itself.
+pub fn restore_to_older_server(endpoint: &Endpoint, file: &Path, archive: bool) -> Job {
+    let mut job = psql_in_one_transaction(endpoint);
+    let script = if archive {
+        Script::Archive(Box::new(Job {
+            program: "pg_restore",
+            args: ["--clean", "--if-exists", "--no-owner", "--file=-"]
+                .map(String::from)
+                .into_iter()
+                .chain([file.display().to_string()])
+                .collect(),
+            envs: Vec::new(),
+            secret: None,
+            stdin: None,
+        }))
+    } else {
+        Script::Plain(file.to_path_buf())
+    };
+    job.stdin = Some(Input::OlderServer(script));
+    job
+}
+
+fn psql_in_one_transaction(endpoint: &Endpoint) -> Job {
     let mut job = postgres("psql", endpoint);
     job.args.extend(
         [
@@ -90,7 +150,6 @@ pub fn psql(endpoint: &Endpoint, file: &Path) -> Job {
         ]
         .map(String::from),
     );
-    job.args.push(format!("--file={}", file.display()));
     job
 }
 
@@ -116,7 +175,7 @@ pub fn mysqldump(endpoint: &Endpoint, file: &Path) -> Job {
 pub fn mysql(endpoint: &Endpoint, file: &Path) -> Job {
     let mut job = mysql_client("mysql", endpoint);
     job.args.push(format!("--database={}", endpoint.database));
-    job.stdin = Some(file.to_path_buf());
+    job.stdin = Some(Input::File(file.to_path_buf()));
     job
 }
 
@@ -206,32 +265,79 @@ impl Job {
             .collect();
         words.push(self.program.to_string());
         words.extend(self.args.iter().map(|arg| shell_quote(arg)));
-        if let Some(file) = &self.stdin {
-            words.push(format!("< {}", shell_quote(&file.display().to_string())));
+        let command = words.join(" ");
+        match &self.stdin {
+            None => command,
+            Some(Input::File(file)) => {
+                format!("{command} < {}", shell_quote(&file.display().to_string()))
+            }
+            Some(Input::OlderServer(Script::Plain(file))) => format!(
+                "{SED_TRANSACTION_TIMEOUT} {} | {command}",
+                shell_quote(&file.display().to_string())
+            ),
+            Some(Input::OlderServer(Script::Archive(source))) => format!(
+                "{} | {SED_TRANSACTION_TIMEOUT} | {command}",
+                source.command_line()
+            ),
         }
-        words.join(" ")
     }
 
     /// Runs the tool to the end. `cancelled` is polled while it runs: when it says so,
     /// the tool is killed (a single-transaction restore then rolls back in the server).
     pub async fn run(&self, cancelled: impl Fn() -> bool) -> Result<(), AppError> {
+        let stdin = match &self.stdin {
+            Some(Input::File(file)) => Stdio::from(std::fs::File::open(file)?),
+            Some(Input::OlderServer(_)) => Stdio::piped(),
+            None => Stdio::null(),
+        };
+        let mut running = self.spawn(stdin, Stdio::null())?;
+        if let Some(Input::OlderServer(script)) = &self.stdin {
+            // psql commits when its input ends: on any failure it is killed while the pipe is
+            // still open, so a script cut short rolls back instead of committing
+            let mut sink = running.child.stdin.take().expect("stdin is piped");
+            let (reader, mut source): (Box<dyn AsyncRead + Unpin + Send>, _) = match script {
+                Script::Plain(file) => (Box::new(tokio::fs::File::open(file).await?), None),
+                Script::Archive(job) => {
+                    let mut source = job.spawn(Stdio::null(), Stdio::piped())?;
+                    let stdout = source.child.stdout.take().expect("stdout is piped");
+                    (Box::new(stdout), Some((job, source)))
+                }
+            };
+            let fed =
+                until_cancelled(without_transaction_timeout(reader, &mut sink), &cancelled).await;
+            let Some(fed) = fed else {
+                let _ = running.child.kill().await;
+                return Err(self.cancelled());
+            };
+            if let Some((job, source)) = source.take() {
+                // a write error means psql stopped reading: its own error says why, below
+                if fed.is_ok()
+                    && let Err(err) = job.finish(source, &cancelled).await
+                {
+                    let _ = running.child.kill().await;
+                    return Err(err);
+                }
+            }
+            // the end of the script: psql commits
+            drop(sink);
+        }
+        self.finish(running, &cancelled).await
+    }
+
+    fn spawn(&self, stdin: Stdio, stdout: Stdio) -> Result<Running, AppError> {
         let mut command = Command::new(self.program);
         command
             .args(&self.args)
             .envs(self.envs.iter().map(|(name, value)| (name, value)))
-            .stdout(Stdio::null())
+            .stdin(stdin)
+            .stdout(stdout)
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         if let Some((name, value)) = &self.secret {
             command.env(name, value);
         }
-        command.stdin(match &self.stdin {
-            Some(file) => Stdio::from(std::fs::File::open(file)?),
-            None => Stdio::null(),
-        });
         die_with_parent(&mut command);
         let mut child = command.spawn().map_err(|err| self.spawn_error(&err))?;
-
         // read while it runs: a full pipe would block the tool
         let mut pipe = child.stderr.take();
         let stderr = tokio::spawn(async move {
@@ -241,23 +347,30 @@ impl Job {
             }
             bytes
         });
-        let status = loop {
-            tokio::select! {
-                status = child.wait() => break status?,
-                () = tokio::time::sleep(POLL) => {
-                    if cancelled() {
-                        let _ = child.kill().await;
-                        return Err(AppError::Cancelled(format!("{} cancelado", self.program)));
-                    }
-                }
-            }
+        Ok(Running { child, stderr })
+    }
+
+    /// Waits for the tool to exit, killing it if cancelled; its stderr tail on failure.
+    async fn finish(
+        &self,
+        mut running: Running,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<(), AppError> {
+        let Some(status) = until_cancelled(running.child.wait(), cancelled).await else {
+            let _ = running.child.kill().await;
+            return Err(self.cancelled());
         };
-        let stderr = stderr.await.unwrap_or_default();
+        let status = status?;
+        let stderr = running.stderr.await.unwrap_or_default();
         if status.success() {
             Ok(())
         } else {
             Err(self.failure(status, &String::from_utf8_lossy(&stderr)))
         }
+    }
+
+    fn cancelled(&self) -> AppError {
+        AppError::Cancelled(format!("{} cancelado", self.program))
     }
 
     fn spawn_error(&self, err: &std::io::Error) -> AppError {
@@ -296,6 +409,55 @@ impl Job {
             ""
         };
         AppError::Database(format!("{}: {hint}{detail}", self.program))
+    }
+}
+
+/// Awaits `work`, polling `cancelled`; None once it says so (the work is dropped unfinished).
+async fn until_cancelled<T>(
+    work: impl Future<Output = T>,
+    cancelled: &impl Fn() -> bool,
+) -> Option<T> {
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            out = &mut work => return Some(out),
+            () = tokio::time::sleep(POLL) => {
+                if cancelled() {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+/// Copies a Postgres script, leaving out `SET transaction_timeout = 0;` while still in its
+/// preamble (the comments, SETs and psql meta-commands before the first statement): the
+/// data, and the rest of the script, pass untouched.
+async fn without_transaction_timeout(
+    source: impl AsyncRead + Unpin,
+    sink: &mut (impl AsyncWrite + Unpin),
+) -> std::io::Result<()> {
+    let mut source = BufReader::new(source);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if source.read_until(b'\n', &mut line).await? == 0 {
+            return sink.flush().await;
+        }
+        let text = line.trim_ascii();
+        if text == TRANSACTION_TIMEOUT.as_bytes() {
+            continue;
+        }
+        sink.write_all(&line).await?;
+        let preamble = text.is_empty()
+            || text.starts_with(b"--")
+            || text.starts_with(b"SET ")
+            || text.starts_with(b"SELECT pg_catalog.set_config(")
+            || text.starts_with(b"\\");
+        if !preamble {
+            tokio::io::copy_buf(&mut source, sink).await?;
+            return sink.flush().await;
+        }
     }
 }
 
@@ -413,6 +575,62 @@ mod tests {
                 .ends_with("--ssl-mode=REQUIRED --database=app < '/b/my app.sql'")
         );
         assert!(!restore.command_line().contains("s3cr"));
+    }
+
+    #[test]
+    fn an_older_server_gets_the_script_through_psql_without_the_new_set() {
+        let tls = tls(TlsMode::Disable, None);
+        let endpoint = endpoint(&tls);
+        let psql_words = "PGSSLMODE=disable psql --host=127.0.0.1 --port=40123 --username=me \
+                          --dbname=app --no-password --no-psqlrc --quiet --single-transaction \
+                          --set=ON_ERROR_STOP=1";
+        let archive = restore_to_older_server(&endpoint, Path::new("/b/app.dump"), true);
+        assert_eq!(
+            archive.command_line(),
+            format!(
+                "pg_restore --clean --if-exists --no-owner --file=- /b/app.dump | \
+                 sed '0,/^SET transaction_timeout = 0;$/{{//d}}' | {psql_words}"
+            )
+        );
+        // pg_restore only writes SQL: it never connects, so it gets no password
+        let Some(Input::OlderServer(Script::Archive(source))) = &archive.stdin else {
+            panic!("{archive:?}");
+        };
+        assert_eq!(source.secret, None);
+        assert_eq!(archive.secret, Some(("PGPASSWORD", "s3cr'et".to_string())));
+
+        let plain = restore_to_older_server(&endpoint, Path::new("/b/my app.sql"), false);
+        assert_eq!(
+            plain.command_line(),
+            format!(
+                "sed '0,/^SET transaction_timeout = 0;$/{{//d}}' '/b/my app.sql' | {psql_words}"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn only_the_preamble_loses_the_transaction_timeout() {
+        let script = "--\n-- PostgreSQL database dump\n--\n\\restrict abc\n\
+                      SET statement_timeout = 0;\nSET transaction_timeout = 0;\n\
+                      SELECT pg_catalog.set_config('search_path', '', false);\n\n\
+                      CREATE TABLE public.t (name text);\n\
+                      COPY public.t (name) FROM stdin;\nSET transaction_timeout = 0;\n\\.\n";
+        let mut out = Vec::new();
+        without_transaction_timeout(script.as_bytes(), &mut out)
+            .await
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            script.replacen("SET transaction_timeout = 0;\n", "", 1)
+        );
+
+        // an older dump, without the line, passes whole; so does one with CRLF line ends
+        let older = "SET statement_timeout = 0;\r\nCREATE TABLE t ();\r\n";
+        let mut out = Vec::new();
+        without_transaction_timeout(older.as_bytes(), &mut out)
+            .await
+            .unwrap();
+        assert_eq!(out, older.as_bytes());
     }
 
     #[test]
