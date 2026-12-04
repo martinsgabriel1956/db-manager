@@ -478,3 +478,15 @@ test("the theme button cycles system, light and dark, and remembers the pick", a
   expect(document.documentElement.dataset.theme).toBeUndefined();
   expect(localStorage.getItem("theme")).toBeNull();
 });
+
+test("the tray menu's actions open the new connection form and the history", async () => {
+  fakeBackend([devPostgres]);
+  renderApp();
+  await screen.findByRole("treeitem", { name: /^Postgres dev/ });
+
+  await emit("tray-action", "new-connection");
+  expect(await screen.findByRole("heading", { name: "Nova conexão" })).toBeInTheDocument();
+
+  await emit("tray-action", "history");
+  expect(await screen.findByRole("tab", { name: /Histórico/ })).toBeInTheDocument();
+});

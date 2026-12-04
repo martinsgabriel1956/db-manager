@@ -4,11 +4,13 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { listen } from "@tauri-apps/api/event";
 import { useShallow } from "zustand/react/shallow";
 import {
   BookOpen,
@@ -369,6 +371,25 @@ export function App() {
   function createConnection() {
     openForm(null);
   }
+
+  // the tray menu's shortcuts (src-tauri/src/tray.rs): the window is shown before they arrive
+  const trayAction = useRef<(action: string) => void>(() => undefined);
+  useEffect(() => {
+    trayAction.current = action => {
+      if (action === "new-connection") {
+        createConnection();
+      } else if (action === "palette") {
+        openPalette();
+      } else if (action === "history") {
+        showTabs();
+        openHistory();
+      }
+    };
+  });
+  useEffect(() => {
+    const stop = listen<string>("tray-action", event => trayAction.current(event.payload));
+    return () => void stop.then(unlisten => unlisten());
+  }, []);
 
   function openFromPalette(target: PaletteTarget) {
     if (target.kind === "newConnection") {

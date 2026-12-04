@@ -9,7 +9,7 @@ import {
   useCellDetail
 } from "@/features/results/CellDetail";
 import { CopyRowsMenu } from "@/features/results/CopyRowsMenu";
-import { ResultGrid, type SelectedCell } from "@/features/results/ResultGrid";
+import { pickedRows, ResultGrid, type SelectedCell } from "@/features/results/ResultGrid";
 
 type RowsViewProps = {
   connectionId: string;
@@ -53,6 +53,7 @@ export function RowsView({
   muted
 }: RowsViewProps) {
   const [selected, setSelected] = useState<SelectedCell | null>(null);
+  const [selectedRows, setSelectedRows] = useState<number[]>([]);
   // opens by itself on JSON and long text, otherwise on demand (Space or Valor)
   const detail = useCellDetail();
   const detailOpen = detail.open;
@@ -73,7 +74,11 @@ export function RowsView({
         </div>
         <div className="ml-auto flex items-center gap-3">
           <DetailToggle open={detailOpen} onToggle={detail.toggle} />
-          <CopyRowsMenu columns={columns} rows={rows} selectedRow={selected?.row ?? null} />
+          <CopyRowsMenu
+            columns={columns}
+            rows={rows}
+            selectedRows={pickedRows(selected, selectedRows)}
+          />
           <ExportButton
             baseName="resultado"
             blocked={exportBlocked}
@@ -120,6 +125,8 @@ export function RowsView({
             isLoadingMore={loadingMore}
             onLoadMore={onLoadMore}
             selected={selected}
+            selectedRows={selectedRows}
+            onSelectRows={setSelectedRows}
             onSelect={next => {
               setSelected(next);
               if (next) {

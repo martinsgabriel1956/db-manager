@@ -598,3 +598,40 @@ test("installing an update with staged edits asks first, like Ctrl+Q", async () 
   await user.click(await screen.findByRole("button", { name: "Descartar e atualizar" }));
   await waitFor(() => expect(callsTo(calls, "install_update")).toHaveLength(1));
 });
+
+test("Ctrl and Shift+click pick several rows: deleted, restored and viewed together", async () => {
+  const calls = fakeBackend([devPostgres]);
+  const user = await openUsers(devPostgres);
+
+  await user.click(cell("1"));
+  await user.keyboard("{Control>}");
+  await user.click(cell("2"));
+  await user.keyboard("{/Control}");
+  const picked = () => screen.getAllByRole("row").filter(row => row.ariaSelected === "true");
+  expect(picked()).toHaveLength(2);
+
+  await user.click(screen.getByRole("button", { name: "Excluir 2 linhas" }));
+  expect(screen.getByText("2 alterações pendentes")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Restaurar 2 linhas" }));
+  expect(screen.queryByText(/alterações pendentes/)).not.toBeInTheDocument();
+
+  // Shift+click picks the range; a plain click one row again
+  await user.click(cell("1"));
+  await user.keyboard("{Shift>}");
+  await user.click(cell("2"));
+  await user.keyboard("{/Shift}");
+  expect(picked()).toHaveLength(2);
+  await user.click(cell("1"));
+  expect(picked()).toHaveLength(0);
+
+  // the right click views the row whole and deletes from the same menu
+  await user.pointer({ keys: "[MouseRight]", target: cell("2") });
+  await user.click(await screen.findByRole("menuitem", { name: "Visualizar linha" }));
+  const dialog = await screen.findByRole("dialog", { name: "Linha 2" });
+  expect(within(dialog).getByText("profile")).toBeInTheDocument();
+  await user.keyboard("{Escape}");
+  await user.pointer({ keys: "[MouseRight]", target: cell("2") });
+  await user.click(await screen.findByRole("menuitem", { name: "Excluir linha" }));
+  expect(screen.getByText("1 alteração pendente")).toBeInTheDocument();
+  expect(callsTo(calls, "apply_changes")).toHaveLength(0);
+});
