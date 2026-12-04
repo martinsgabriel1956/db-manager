@@ -39,8 +39,8 @@ sudo dnf install ./Ordo-*.rpm
 ```
 
 ```bash
-# Arch e derivados
-sudo pacman -U ./ordo-db-*-x86_64.pkg.tar.zst
+# Arch e derivados: o pacman baixa direto do release
+sudo pacman -U https://github.com/martinsgabriel1956/db-manager/releases/download/v0.4.0/ordo-db-0.4.0-1-x86_64.pkg.tar.zst
 ```
 
 ```bash
