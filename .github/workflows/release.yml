@@ -156,7 +156,8 @@ jobs:
         working-directory: packaging/aur
         run: |
           sed -i -e "s/^pkgver=.*/pkgver=${GITHUB_REF_NAME#v}/" -e "s/^pkgrel=.*/pkgrel=1/" PKGBUILD
-          source PKGBUILD
+          # run: is sh, whose `.` looks a bare name up only in PATH
+          . ./PKGBUILD
           pacman -Syu --noconfirm --needed github-cli "${depends[@]}" "${makedepends[@]}"
           useradd -m builder
           chown -R builder .
