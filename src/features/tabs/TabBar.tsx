@@ -118,18 +118,27 @@ function leftFragment(strip: HTMLElement): number {
 
 export function TabBar({ connections, form = null }: TabBarProps) {
   const tabs = useTabShapes();
-  const { activeId, activate, requestClose, requestCloseTabs, reopenClosed, closed, pending } =
-    useTabs(
-      useShallow(state => ({
-        activeId: state.activeId,
-        activate: state.activate,
-        requestClose: state.requestClose,
-        requestCloseTabs: state.requestCloseTabs,
-        reopenClosed: state.reopenClosed,
-        closed: state.closed,
-        pending: state.pending
-      }))
-    );
+  const {
+    activeId,
+    activate,
+    moveTab,
+    requestClose,
+    requestCloseTabs,
+    reopenClosed,
+    closed,
+    pending
+  } = useTabs(
+    useShallow(state => ({
+      activeId: state.activeId,
+      activate: state.activate,
+      moveTab: state.moveTab,
+      requestClose: state.requestClose,
+      requestCloseTabs: state.requestCloseTabs,
+      reopenClosed: state.reopenClosed,
+      closed: state.closed,
+      pending: state.pending
+    }))
+  );
   // one connection open: the view header names it, so the tabs drop the repeated prefix
   const connectionIds = new Set(
     tabs.flatMap(tab => (tab.kind === "history" ? [] : [tab.connectionId]))
@@ -137,6 +146,10 @@ export function TabBar({ connections, form = null }: TabBarProps) {
   const showConnection = connectionIds.size > 1;
 
   const stripRef = useRef<HTMLDivElement>(null);
+  /** where the pointer went down on a tab: it drags once it has moved a few pixels */
+  const grab = useRef<{ id: string; x: number } | null>(null);
+  /** the tab being dragged and the gap it would land in (0 = before the first tab) */
+  const [dragging, setDragging] = useState<{ id: string; gap: number } | null>(null);
   const [overflowing, setOverflowing] = useState(false);
   /**
    * Width of the tab cut by the strip's left edge. That fragment is masked out whole:
@@ -234,7 +247,32 @@ export function TabBar({ connections, form = null }: TabBarProps) {
     document.getElementById(tabElementId(tab.id))?.focus();
   }
 
+  /** The gap between tabs nearest the pointer: before the first tab whose middle is past it. */
+  function gapAt(x: number): number {
+    const elements = [
+      ...(stripRef.current?.querySelectorAll<HTMLElement>("[data-tab-index]") ?? [])
+    ];
+    const past = elements.find(element => {
+      const rect = element.getBoundingClientRect();
+      return x < rect.left + rect.width / 2;
+    });
+    return past ? Number(past.dataset.tabIndex) : tabs.length;
+  }
+
+  function endDrag() {
+    grab.current = null;
+    setDragging(null);
+  }
+
   function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number, id: string) {
+    // Ctrl+Shift+←/→: the keyboard's way to drag the tab one place over; focus stays on it
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey) {
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        event.preventDefault();
+        moveTab(id, index + (event.key === "ArrowLeft" ? -1 : 1));
+      }
+      return;
+    }
     if (event.key === "ArrowRight") {
       focusTab(index + 1);
     } else if (event.key === "ArrowLeft") {
@@ -270,6 +308,34 @@ export function TabBar({ connections, form = null }: TabBarProps) {
             event.currentTarget.scrollLeft += event.deltaY;
           }
         }}
+        // a tab dragged along the strip lands in the gap nearest the pointer. Pointer events, not
+        // HTML drag and drop: the webview keeps native drops for files
+        onPointerDown={event => {
+          const target = event.target as HTMLElement;
+          const tab = target.closest<HTMLElement>("[data-tab-id]");
+          if (event.button === 0 && tab && !target.closest("[data-no-drag]")) {
+            grab.current = { id: tab.dataset.tabId!, x: event.clientX };
+          }
+        }}
+        onPointerMove={event => {
+          const from = grab.current;
+          if (!from || (!dragging && Math.abs(event.clientX - from.x) < 5)) {
+            return;
+          }
+          if (!dragging) {
+            // captured, the release lands on the strip: the tab under it is not clicked
+            event.currentTarget.setPointerCapture(event.pointerId);
+          }
+          setDragging({ id: from.id, gap: gapAt(event.clientX) });
+        }}
+        onPointerUp={() => {
+          if (dragging) {
+            const from = tabs.findIndex(tab => tab.id === dragging.id);
+            moveTab(dragging.id, dragging.gap > from ? dragging.gap - 1 : dragging.gap);
+          }
+          endDrag();
+        }}
+        onPointerCancel={endDrag}
         style={cutMask ? { maskImage: cutMask, WebkitMaskImage: cutMask } : undefined}
         // the strip rests on a tab's edge, never on half a word ("· 1 PROD")
         className="relative flex min-w-0 flex-1 snap-x snap-mandatory overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
@@ -346,8 +412,19 @@ export function TabBar({ connections, form = null }: TabBarProps) {
               <ContextMenuTrigger asChild>
                 <div
                   role="presentation"
+                  data-tab-id={tab.id}
+                  data-tab-index={index}
                   className={cn(
-                    "group flex shrink-0 snap-start items-center border-r text-sm",
+                    "group relative flex shrink-0 snap-start items-center border-r text-sm",
+                    dragging?.id === tab.id && "opacity-50",
+                    // where the dragged tab would land: a blue rule on this tab's left edge, or on
+                    // the last tab's right edge for the end of the strip
+                    dragging &&
+                      (dragging.gap === index ||
+                        (dragging.gap === tabs.length && index === tabs.length - 1)) &&
+                      "before:absolute before:inset-y-0 before:z-10 before:w-0.5 before:bg-select",
+                    dragging?.gap === index && "before:left-0",
+                    dragging?.gap === tabs.length && index === tabs.length - 1 && "before:right-0",
                     // the tab a right click acts on stays marked while its menu is open
                     !isActive &&
                       "data-[state=open]:bg-background data-[state=open]:text-foreground data-[state=open]:shadow-[inset_0_0_0_1px_var(--foreground)]",
@@ -381,7 +458,7 @@ export function TabBar({ connections, form = null }: TabBarProps) {
                     title={accessibleName}
                     aria-selected={isActive}
                     aria-controls={tabPanelId(tab.id)}
-                    aria-keyshortcuts="Delete"
+                    aria-keyshortcuts="Delete Control+Shift+ArrowLeft Control+Shift+ArrowRight"
                     tabIndex={isActive ? 0 : -1}
                     onClick={() => select(tab.id)}
                     onKeyDown={event => handleKeyDown(event, index, tab.id)}
@@ -436,6 +513,7 @@ export function TabBar({ connections, form = null }: TabBarProps) {
                     type="button"
                     tabIndex={-1}
                     aria-hidden
+                    data-no-drag
                     aria-label={`Fechar aba ${label}`}
                     onClick={() => requestClose(tab.id)}
                     className="mr-0.5 grid size-6 place-items-center text-muted-foreground hover:bg-muted hover:text-foreground"
